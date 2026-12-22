@@ -82,8 +82,8 @@ function navigate(){
     }
     document.body.classList.toggle('game-page',game);
     document.body.classList.toggle('report-page',reports);
-    set('page-title',reports?'Reports':game?'Honey Hop':'Player overview');
-    set('page-description',reports?'Ranking dan laporan ekonomi Honey Hop.':game?'Daftar pemain, status akun, dan progres cloud Honey Hop.':'Monitor akun, progres, dan ekonomi pemain Honey Hop.');
+    set('page-title',reports?'Reports':game?'Honey Hop':'Overview');
+    set('page-description',reports?'Ranking pemain dan laporan saldo.':game?'Pemain dan progres game.':'Ringkasan pemain dan ekonomi game.');
     window.scrollTo(0,0);
 }
 window.addEventListener('hashchange',navigate);
@@ -129,7 +129,7 @@ async function showDetail(p){
     detailStat('Ranking diamond',position<0?'—':'#'+(position+1)+' / '+rank.length);
     for(const key of Object.keys(metricLabels))detailStat(metricLabels[key],format(p.save?.[key]));
     detailStat('Revision',format(p.save?.revision));
-    
+
     detailStat('Sync terakhir',displayDate(p.save?.updated));
     set('detail-status',p.save?'Memuat progres detail…':'Akun belum memiliki cloud save.');
     if(!byId('detail').open)byId('detail').showModal();
@@ -156,7 +156,7 @@ byId('export').addEventListener('click',()=>{
     const data=[['UID','Nama','Rank diamond','Level','Koin','Diamond','Energi','Sync']];
     for(const p of snapshot.players)data.push([p.uid,p.name,ranks.get(p.uid),p.save?.level,p.save?.coins,p.save?.diamonds,p.save?.energy,displayDate(p.save?.updated)]);
     const url=URL.createObjectURL(new Blob(['\uFEFF'+data.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
-    const link=document.createElement('a');link.href=url;link.download='honey-hop-player-report.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const link=document.createElement('a');link.href=url;link.download='simple-creativity-honey-hop-report.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
 
 async function firestoreRequest(resource,query){
