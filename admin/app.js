@@ -1,9 +1,12 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, setPersistence, browserSessionPersistence, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+import { getFirestore, collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query, startAfter } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 
 const config = await fetch('./firebase-config.json').then(r=>r.json());
 const firebase=initializeApp(config);
 const auth=getAuth(firebase);
+const db=getFirestore(firebase);
+const playersRef=collection(db,"players");
 await setPersistence(auth,browserSessionPersistence);
 let unlocked=false, gateUser=null;
 const byId=id=>document.getElementById(id);
@@ -135,13 +138,13 @@ async function showDetail(p){
     if(!byId('detail').open)byId('detail').showModal();
     if(!p.save)return;
     try{
-        const response=await firestoreRequest('/players/'+encodeURIComponent(p.uid));
-        const detail=await response.json();
-        const raw=JSON.parse(detail.fields?.data?.stringValue||'{}');
+        requireSession();
+        const detail=await getDocFromServer(doc(playersRef,p.uid));
+        if(!detail.exists())throw Error('Progres cloud pemain belum tersedia.');
+        const raw=JSON.parse(detail.data().data||'{}');
         const run=raw.run||{};
         const data={name:raw.profile?.displayName,xp:Number.isInteger(run.upgrades)?run.upgrades*100:null,renovations:run.upgrades,orders:run.orders,quickOrders:run.quickSent,merges:run.merges,arrivals:run.arrivals,spins:run.spins};
         if(ticket!==detailRequest)return;
-        if(!response.ok)throw Error(data.error);
         if(data.name)set('detail-name',data.name);
         for(const [label,key] of [['Total XP','xp'],['Renovasi','renovations'],['Pesanan utama','orders'],['Pesanan kilat','quickOrders'],['Merge','merges'],['Item datang','arrivals'],['Spin','spins']])detailStat(label,format(data[key]));
         set('detail-status','Data dari snapshot cloud terakhir.');
@@ -159,30 +162,40 @@ byId('export').addEventListener('click',()=>{
     const link=document.createElement('a');link.href=url;link.download='simple-creativity-honey-hop-report.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
 
-async function firestoreRequest(resource,query){
-    const user=auth.currentUser;
-    if(!unlocked||!user)throw Error('Dashboard terkunci.');
-    const endpoint='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(config.projectId)+'/databases/(default)/documents'+resource;
-    const result=await fetch(endpoint+(query?'?'+query.toString():''),{headers:{Authorization:'Bearer '+await user.getIdToken()},cache:'no-store'});
-    if(result.status===403)throw Error('Akun Google ini tidak memiliki akses admin.');
-    return result;
+function requireSession(){
+    if(!unlocked||!auth.currentUser)throw Error('Dashboard terkunci.');
+    return auth.currentUser;
+}
+async function probeAdmin(){
+    const user=requireSession();
+    // Refresh the token used by Firestore before retrying a previously denied session.
+    await user.getIdToken(true);
+    const result=await user.getIdTokenResult();
+    if(result.signInProvider!=='google.com'||result.claims.email_verified!==true){
+        throw Error('Keluar lalu masuk lagi dengan akun Google admin yang terverifikasi.');
+    }
+    await getDocsFromServer(query(playersRef,limit(1)));
 }
 async function loadPlayers(){
-    let token;const players=[];
-    do{
-        const q=new URLSearchParams({pageSize:'300'});
-        for(const key of ['level','coins','diamonds','energy','updated','revision'])q.append('mask.fieldPaths',key);
-        if(token)q.set('pageToken',token);
-        const response=await firestoreRequest('/players',q);
-        if(!response.ok)throw Error('Firestore tidak dapat dibaca.');
-        const result=await response.json();
-        for(const doc of result.documents||[]){
-            const save={};
-            for(const [key,v] of Object.entries(doc.fields||{}))save[key]=v.integerValue!==undefined?Number(v.integerValue):v.timestampValue??null;
-            players.push({uid:doc.name.split('/').pop(),name:'',providers:null,save});
+    requireSession();
+    const players=[];
+    const pageSize=300;
+    let cursor;
+    for(;;){
+        const constraints=[orderBy('__name__'),limit(pageSize)];
+        if(cursor)constraints.push(startAfter(cursor));
+        const page=await getDocsFromServer(query(playersRef,...constraints));
+        for(const player of page.docs){
+            const record=player.data();
+            const save={updated:record.updated?.toDate?.().toISOString()??null};
+            for(const key of ['level','coins','diamonds','energy','revision']){
+                save[key]=Number.isFinite(record[key])?record[key]:null;
+            }
+            players.push({uid:player.id,name:'',providers:null,save});
         }
-        token=result.nextPageToken;
-    }while(token);
+        if(page.size<pageSize)break;
+        cursor=page.docs.at(-1);
+    }
     return {players,firestoreAvailable:true,authAvailable:false,updated:new Date().toISOString()};
 }
 const storageKey=uid=>'honey-admin-pin-v1:'+uid;
@@ -241,10 +254,13 @@ byId('pin-form').addEventListener('submit',async event=>{
         }
         attempts=0;unlocked=true;
         // The server-side rules are the authority, including when no player documents exist.
-        const probe=await firestoreRequest('/players',new URLSearchParams({pageSize:'1','mask.fieldPaths':'revision'}));
-        if(!probe.ok)throw Error('Akses admin belum tersedia.');
+        await probeAdmin();
         document.body.classList.remove('locked');
         byId('pin').value='';byId('pin-confirm').value='';load();
-    }catch(e){unlocked=false;set('gate-error',e.message);}
+    }catch(e){
+        unlocked=false;
+        const message=e.code==='permission-denied'?'Firestore menolak akses akun '+(gateUser?.email??'ini')+'.':e.message;
+        set('gate-error',message);
+    }
     finally{byId('pin-submit').disabled=false;}
 });
