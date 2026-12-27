@@ -82,7 +82,7 @@ async function load(){
     }catch(error){
         if(token!==generation)return;
         if(error.code==='42501'||error.code==='PGRST301'){
-            lock();set('gate-error','Periksa kembali akses admin dan sesi Google.');return;
+            lock();accessFailure(error);return;
         }
         byId('connection-dot').classList.add('error');
         set('connection',snapshot?'Pembaruan gagal. Data sebelumnya masih ditampilkan.':'Gagal mengambil data. Coba Refresh.');
@@ -205,44 +205,82 @@ function lock(){
     document.body.classList.add('locked');
     byId('pin').value='';byId('pin-confirm').value='';
     byId('gate-error').textContent='';
-    byId('google-signin').hidden=!!gateUser;byId('signout-gate').hidden=!gateUser;
-    byId('pin-form').hidden=!gateUser;
-    const setup=gateUser&&!localStorage.getItem(storageKey(gateUser.id));
-    byId('pin-confirm-wrap').hidden=!setup;byId('pin-confirm').required=!!setup;
-    set('gate-message',gateUser?(setup?'Buat PIN 6 digit untuk mengunci dashboard di browser ini.':'Masukkan PIN untuk membuka dashboard.'):
-        'Login Google dengan akun admin yang telah diberi akses.');
-    set('pin-submit',setup?'Simpan PIN':'Buka dashboard');
+    byId('google-signin').hidden=!!gateUser;
+    byId('signout-gate').hidden=!gateUser;
+    byId('retry-access').hidden=true;
+    byId('pin-form').hidden=true;
+    set('gate-message',gateUser?'Memeriksa akses admin…':'Masuk dengan akun Google admin.');
+}
+function accessFailure(error){
+    byId('pin-form').hidden=true;
+    const denied=error.code==='42501';
+    const expired=['PGRST301','PGRST303','session_not_found','refresh_token_not_found'].includes(error.code);
+    byId('retry-access').hidden=denied||expired;
+    set('gate-message',denied?'Akses admin diperlukan.':expired?'Sesi berakhir.':'Akses belum dapat diperiksa.');
+    set('gate-error',denied?'Akun ini belum punya akses admin. Pilih akun Google lain.':
+        expired?'Masuk kembali dengan akun Google admin.':'Periksa koneksi internet, lalu coba lagi.');
+}
+async function checkAccess(){
+    if(!gateUser)return;
+    lock();
+    const token=generation;
+    try{
+        const access=await Promise.all(games.map(async g=>{
+            const {data,error}=await supabase.rpc('has_app_admin_access',{target_app:g.id});
+            if(error)throw error;
+            return data===true;
+        }));
+        if(token!==generation)return;
+        allowed=games.filter((g,i)=>access[i]);
+        if(!allowed.length)return accessFailure({code:'42501'});
+        const setup=!localStorage.getItem(storageKey(gateUser.id));
+        byId('pin-confirm-wrap').hidden=!setup;
+        byId('pin-confirm').required=setup;
+        set('gate-message',setup?'Buat PIN 6 angka untuk browser ini.':'Masukkan PIN untuk membuka dashboard.');
+        set('pin-submit',setup?'Simpan PIN':'Buka dashboard');
+        byId('pin-form').hidden=false;
+        byId('pin').focus();
+    }catch(error){if(token===generation)accessFailure(error);}
 }
 auth.onAuthStateChange((_event,session)=>{
     const user=session?.user??null;
-    const changed=gateUser?.id!==user?.id;
+    if(gateUser?.id===user?.id)return;
     gateUser=user;
-    if(changed)lock();
+    lock();
+    // Start database requests after the auth callback releases its lock.
+    if(user)setTimeout(checkAccess,0);
 });
-byId('google-signin').addEventListener('click',async()=>{
-    byId('gate-error').textContent='';
+byId('retry-access').addEventListener('click',checkAccess);
+async function login(){
+    set('gate-error','');
     try{
         const {error}=await auth.signInWithOAuth({
             provider:'google',
             options:{redirectTo:location.origin+location.pathname,queryParams:{prompt:'select_account'}}
         });
         if(error)throw error;
-    }catch(e){set('gate-error',e.message||'Login Google gagal. Coba lagi.');}
-});
+    }catch{set('gate-error','Tidak bisa membuka login Google. Periksa koneksi dan coba lagi.');}
+}
+byId('google-signin').addEventListener('click',login);
 async function logout(){
     lock();
-    const {error}=await auth.signOut({scope:'local'});
-    if(error){set('gate-error','Gagal mengakhiri sesi. Coba lagi.');return;}
-    gateUser=null;lock();
+    try{
+        const {error}=await auth.signOut({scope:'local'});
+        if(error)throw error;
+        gateUser=null;lock();return true;
+    }catch{
+        set('gate-message','Sesi belum berakhir.');
+        set('gate-error','Gagal keluar. Periksa koneksi lalu coba lagi.');return false;
+    }
 }
 byId('signout').addEventListener('click',logout);
-byId('signout-gate').addEventListener('click',logout);
-byId('lock').addEventListener('click',lock);
+byId('signout-gate').addEventListener('click',async()=>{if(await logout())await login();});
+byId('lock').addEventListener('click',checkAccess);
 let attempts=0,waitUntil=0;
 byId('pin-form').addEventListener('submit',async event=>{
     event.preventDefault();
-    if(!gateUser)return;
-    if(Date.now()<waitUntil){set('gate-error','Tunggu sebentar sebelum mencoba lagi.');return;}
+    if(!gateUser||!allowed.length)return;
+    if(Date.now()<waitUntil){set('gate-error','Tunggu 30 detik sebelum mencoba lagi.');return;}
     const pin=byId('pin').value;
     if(!/^\d{6}$/.test(pin))return;
     const userId=gateUser.id,token=generation;
@@ -251,24 +289,20 @@ byId('pin-form').addEventListener('submit',async event=>{
         const key=storageKey(userId),stored=localStorage.getItem(key);
         if(stored){
             const data=JSON.parse(stored);
-            if(await pinHash(pin,data.salt)!==data.hash){
+            const hash=await pinHash(pin,data.salt);
+            if(token!==generation)return;
+            if(hash!==data.hash){
                 if(++attempts>=5){waitUntil=Date.now()+30000;attempts=0;}
-                throw Error('PIN salah.');
+                set('gate-error',attempts?'PIN salah. Masukkan kembali 6 angka.':'Terlalu banyak percobaan. Tunggu 30 detik.');
+                byId('pin').select();return;
             }
         }else{
-            if(pin!==byId('pin-confirm').value)throw Error('Konfirmasi PIN berbeda.');
+            if(pin!==byId('pin-confirm').value){set('gate-error','Konfirmasi PIN berbeda. Ulangi PIN yang sama.');return;}
             const salt=bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-            localStorage.setItem(key,JSON.stringify({salt,hash:await pinHash(pin,salt)}));
+            const hash=await pinHash(pin,salt);
+            if(token!==generation)return;
+            localStorage.setItem(key,JSON.stringify({salt,hash}));
         }
-        if(gateUser?.id!==userId)return;
-        const access=await Promise.all(games.map(async g=>{
-            const {data,error}=await supabase.rpc('has_app_admin_access',{target_app:g.id});
-            if(error)throw error;
-            return data===true;
-        }));
-        if(token!==generation||gateUser?.id!==userId)return;
-        allowed=games.filter((g,i)=>access[i]);
-        if(!allowed.length)throw Error('Akun ini belum punya akses admin.');
         game=allowed.find(g=>g.slug===location.hash.slice(1))||allowed[0];
         for(const g of games)byId('nav-'+g.slug).hidden=!allowed.includes(g);
         byId('game-picker').replaceChildren(...allowed.map(g=>new Option(g.name,g.id)));
@@ -279,8 +313,6 @@ byId('pin-form').addEventListener('submit',async event=>{
     }catch(e){
         if(token!==generation)return;
         unlocked=false;
-        const message=e.code==='permission-denied'?'Supabase menolak akses akun '+(gateUser?.email??'ini')+'.':e.message;
-        set('gate-error',message);
-    }
-    finally{byId('pin-submit').disabled=false;}
+        set('gate-error','PIN tidak bisa diperiksa. Pastikan browser mengizinkan penyimpanan situs.');
+    }finally{byId('pin-submit').disabled=false;}
 });

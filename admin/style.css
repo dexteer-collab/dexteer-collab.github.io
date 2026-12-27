@@ -133,3 +133,5 @@ dialog::backdrop {background: #14141465}
   #players .player-link small{margin-top:9px;overflow-wrap:anywhere}
   #players .pill{font-weight:500}
 }
+#retry-access {width:100%;margin-top:12px}
+#gate-error:empty{display:none}
