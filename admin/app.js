@@ -56,36 +56,77 @@ function render(){
     byId('empty').querySelector('h3').textContent=rows.length?'Pemain tidak ditemukan':'Belum ada pemain tersinkron';
     set('empty-description',rows.length?'Coba cari UID lain atau ubah filter.':'Pemain akan muncul setelah login dan cloud save pertama.');
 }
-async function load(){
-    if(busy||!unlocked||!gateUser)return;
-    const token=generation;
-    busy=true;
-    byId('refresh').disabled=true;
-    try{
+let overview=false,scope='',summary=[];
+async function readPlayers(target,token){
         const players=[];
         let cursor=null;
         for(;;){
-            const {data,error}=await supabase.rpc('admin_players_v1',{target_app:game.id,after_uid:cursor});
-            if(token!==generation)return;
+            const {data,error}=await supabase.rpc('admin_players_v1',{target_app:target.id,after_uid:cursor});
+            if(token!==generation)return [];
             if(error)throw error;
             for(const row of data)players.push({uid:row.uid,name:row.name,guest:row.guest,save:row});
             if(data.length<300)break;
             if(cursor===data.at(-1).uid)throw Error('Gagal memuat halaman berikutnya.');
             cursor=data.at(-1).uid;
         }
-        snapshot={players};
+        return players;
+}
+function showSummary(groups){
+    const rows=groups.flat();
+    const unique=list=>new Set(list.map(p=>p.uid)).size;
+    set('game-count',format(groups.length));
+    set('unique-count',format(unique(rows)));
+    set('recent-count',format(unique(rows.filter(recent))));
+    const table=byId('comparison');
+    table.replaceChildren();
+    summary=groups.map((players,i)=>{
+        const target=allowed[i];
+        const latest=players.reduce((last,p)=>Math.max(last,Date.parse(p.save.updated)||0),0);
+        const data=[target.name,players.length,players.filter(recent).length,total(players,'coins'),total(players,'diamonds'),latest?displayDate(latest):'Belum ada progres'];
+        const tr=table.insertRow();
+        const link=document.createElement('a');
+        link.href='#'+target.slug;
+        link.textContent=target.name;
+        link.className=target.slug;
+        tr.insertCell().append(link);
+        for(let n=1;n<data.length;n++){
+            const cell=tr.insertCell();
+            cell.dataset.label=table.closest('table').tHead.rows[0].cells[n].textContent;
+            cell.textContent=n===5?data[n]:format(data[n]);
+        }
+        return data;
+    });
+    byId('summary-csv').disabled=false;
+}
+byId('summary-csv').addEventListener('click',()=>{
+    if(!unlocked||!overview||!summary.length)return;
+    downloadCsv([['Game','Pemain','Sinkron 24 jam','Koin','Diamond','Sinkronisasi terakhir'],...summary],'laporan-semua-game.csv');
+});
+async function load(){
+    if(busy||!unlocked||!gateUser)return;
+    const token=generation;
+    busy=true;
+    byId('refresh').disabled=true;
+    try{
+        const groups=await Promise.all((overview?allowed:[game]).map(target=>readPlayers(target,token)));
+        if(token!==generation)return;
+        if(overview)showSummary(groups);
+        else{
+            const players=groups[0];
+            snapshot={players};
+            byId('export').disabled=!players.length;
+            render();
+        }
         byId('connection-dot').classList.remove('error');
-        set('connection',game.name+' · Supabase terhubung');
+        set('connection','Terhubung · Otomatis diperbarui setiap menit');
         set('updated','Diperbarui '+displayDate(Date.now()));
-        byId('export').disabled=!players.length;
-        render();
     }catch(error){
         if(token!==generation)return;
         if(error.code==='42501'||error.code==='PGRST301'){
             lock();accessFailure(error);return;
         }
         byId('connection-dot').classList.add('error');
-        set('connection',snapshot?'Pembaruan gagal. Data sebelumnya masih ditampilkan.':'Gagal mengambil data. Coba Refresh.');
+        set('connection',snapshot||summary.length?'Pembaruan gagal. Data sebelumnya masih ditampilkan.':'Gagal mengambil data. Tekan Muat ulang.');
         if(!snapshot){byId('empty').querySelector('h3').textContent='Data belum tersedia';set('empty-description','Periksa koneksi Supabase.');}
     }finally{
         if(token===generation){busy=false;byId('refresh').disabled=false;}
@@ -97,7 +138,10 @@ byId('filter').addEventListener('change',render);
 setInterval(()=>{if(unlocked)load();},60000);
 
 function clearData(){
-    generation++;busy=false;snapshot=null;
+    generation++;busy=false;snapshot=null;scope='';summary=[];
+    byId('comparison').replaceChildren();
+    byId('summary-csv').disabled=true;
+    for(const key of ['game-count','unique-count','recent-count'])set(key,'—');
     byId('detail').close();
     for(const id of ['players','ranking','detail-stats'])byId(id).replaceChildren();
     for(const id of ['accounts','active','average','coins','diamonds','energy'])set(id,'—');
@@ -112,7 +156,11 @@ function navigate(){
     const slug=location.hash.slice(1);
     const selected=allowed.find(g=>g.slug===slug);
     const reports=slug==='reports';
-    if(selected&&selected!==game){game=selected;clearData();load();}
+    if(selected)game=selected;
+    overview=!reports&&!selected;
+    byId('portfolio').hidden=!overview;
+    document.body.classList.toggle('overview-page',overview);
+    byId('game-picker').hidden=!reports||allowed.length<2;
     if(!selected&&!reports&&slug!=='overview')history.replaceState(null,'','#overview');
     byId('game-picker').value=game.id;
     for(const link of document.querySelectorAll('.nav-link')){
@@ -126,15 +174,17 @@ function navigate(){
     const energy=byId('rank-metric').querySelector('[value=energy]');
     energy.hidden=energy.disabled=game.slug==='cooking';
     if(energy.disabled&&energy.selected)byId('rank-metric').value='diamonds';
-    set('page-title',reports?'Laporan':selected?game.name:'Ringkasan');
-    set('page-description',game.name+' · '+(reports?'Peringkat dan saldo pemain':'Progres pemain yang tersimpan di cloud'));
+    set('page-title',reports?'Peringkat':selected?game.name:'Laporan semua game');
+    set('page-description',overview?'Pemain dan saldo per game':game.name+' · '+(reports?'Peringkat dan saldo pemain':'Progres pemain yang tersimpan di cloud'));
+    const next=overview?'overview':game.id;
+    if(scope!==next){clearData();scope=next;load();}
     window.scrollTo(0,0);
 }
 window.addEventListener('hashchange',navigate);
 byId('game-picker').addEventListener('change',e=>{
     game=allowed.find(g=>g.id===e.target.value);
     if(document.body.classList.contains('game-page'))history.replaceState(null,'','#'+game.slug);
-    clearData();navigate();load();
+    navigate();
 });
 
 const metricLabels={diamonds:'Diamond',coins:'Koin',level:'Level',energy:'Energi'};
@@ -184,15 +234,18 @@ function showDetail(p){
 byId('close-detail').addEventListener('click',()=>byId('detail').close());
 byId('export').addEventListener('click',()=>{
     if(!snapshot)return;
-    const quote=value=>'"'+String(value??'').replaceAll('"','""').replace(/^\s*[=+@-]/,"'$&")+'"';
     const rank=ranked('diamonds');
     const ranks=new Map(rank.map((p,i)=>[p.uid,i+1]));
     const data=[['UID','Nama','Rank diamond','Level','Koin','Diamond','Energi','Sync']];
     for(const p of snapshot.players)data.push([p.uid,p.name,ranks.get(p.uid),p.save?.level,p.save?.coins,p.save?.diamonds,p.save?.energy,displayDate(p.save?.updated)]);
     if(game.slug==='cooking')for(const row of data)row.splice(6,1);
-    const url=URL.createObjectURL(new Blob(['\uFEFF'+data.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
-    const link=document.createElement('a');link.href=url;link.download='simple-creativity-'+game.slug+'-report.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    downloadCsv(data,'simple-creativity-'+game.slug+'-report.csv');
 });
+function downloadCsv(data,filename){
+    const quote=value=>'"'+String(value??'').replaceAll('"','""').replace(/^\s*[=+@-]/,"'$&")+'"';
+    const url=URL.createObjectURL(new Blob(['\uFEFF'+data.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 
 const storageKey=uid=>'sc-admin-supabase-pin-v1:'+uid;
 const bytesToHex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
@@ -309,7 +362,7 @@ byId('pin-form').addEventListener('submit',async event=>{
         byId('game-picker').hidden=allowed.length===1;
         attempts=0;unlocked=true;clearData();navigate();
         document.body.classList.remove('locked');
-        byId('pin').value='';byId('pin-confirm').value='';load();
+        byId('pin').value='';byId('pin-confirm').value='';
     }catch(e){
         if(token!==generation)return;
         unlocked=false;
