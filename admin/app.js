@@ -7,7 +7,8 @@ const supabase=createClient(
 );
 const games=[
     {id:'com.simplecreativity.honeyhop',slug:'honey-hop',name:'Honey Hop'},
-    {id:'com.simplecreativity.fruitglide',slug:'cooking',name:'Cooking Puzzle'}
+    {id:'com.simplecreativity.fruitglide',slug:'cooking',name:'Cooking Puzzle'},
+    {id:'com.simplecreativity.berrystack',slug:'merry-town',name:'Merry Town'}
 ];
 let game=games[0],allowed=[],generation=0;
 const recent=p=>Date.parse(p.save.updated)>=Date.now()-86400000;
@@ -54,7 +55,7 @@ function render(){
     renderRanking();
     byId('empty').hidden=shown.length>0;
     byId('empty').querySelector('h3').textContent=rows.length?'Pemain tidak ditemukan':'Belum ada pemain tersinkron';
-    set('empty-description',rows.length?'Coba cari UID lain atau ubah filter.':'Pemain akan muncul setelah login dan cloud save pertama.');
+    set('empty-description',rows.length?'Coba cari UID lain atau ubah filter.':game.slug==='merry-town'?'Progres lokal belum tersinkron ke server.':'Pemain akan muncul setelah login dan cloud save pertama.');
 }
 let overview=false,scope='',summary=[];
 async function readPlayers(target,token){

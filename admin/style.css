@@ -154,3 +154,5 @@ dialog::backdrop {background: #14141465}
   #portfolio .metrics{gap:6px}
   #portfolio .metrics article{padding:10px}
 }
+
+#nav-merry-town .game-dot, #comparison .merry-town::before {background:#1596ad}
